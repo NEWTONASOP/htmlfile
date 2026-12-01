@@ -157,3 +157,8 @@ client reads their chart, then answer questions about the trades.
   entries ≤ 15:15; max 1 CE + 1 PE per window, opposite signal = reversal; SL 20, target 50, trail
   from +20 at high − 10; 7 EMA exit (premium close < EMA 7 → next open, client added after
   the card); square-off 15:20; max 6 trades/day, max loss ₹10,000.
+- **12_mahesh_v1/** NIFTY + BANK NIFTY, 15m spot, one check at 9:45: skip if first candle range > 100
+  (both); CE = 9:30 candle close > PDH and > first high + EMA 14/21 cross up **on the 9:30 candle** +
+  bullish body ≥ 60% + **futures** close > futures VWAP (PE mirror); buy ATM at 9:45 (nearest expiry,
+  expiring one on expiry day); SL ₹20 / target ₹30 on premium, 1m candles, square-off 15:15; one
+  trade/instrument/day; 1% daily loss = dashboard only. Angel One data (live contracts only).
