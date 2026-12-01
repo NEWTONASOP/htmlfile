@@ -2,17 +2,19 @@
 """
 MAHESH v1 - 9:45 opening breakout with EMA cross, body and futures VWAP (NIFTY / BANKNIFTY ATM options).
 
-Signal chart: spot index, 15-minute candles. One check per instrument per day, at 9:45:
+Signal chart: spot index (or stock cash), 15-minute candles. One check per instrument per day, at 9:45:
   first candle  = 09:15-09:30, second candle = 09:30-09:45
   skip the day  : first candle range (high - low) > 100 points (per instrument setting)
   CE            : second candle close > previous day's high (PDH) and > first candle high
                   + fresh EMA 14 / EMA 21 cross UP on the second candle (EMA 14 <= EMA 21 at the
                     first candle's close, > at the second's)
                   + bullish body >= 60% of the second candle's range (close > open)
-                  + futures second-candle close > futures VWAP (current-month futures, 15m, session)
+                  + futures second-candle close > futures VWAP (current-month futures, 15m, session);
+                    for stocks the cash close vs the cash VWAP
   PE            : mirror (below PDL and first low, cross down, bearish body >= 60%, futures < VWAP)
-Trade        : buy the ATM option (spot close rounded to 50 NIFTY / 100 BANKNIFTY), nearest expiry
-               (weekly NIFTY, monthly BANKNIFTY; the expiring contract on expiry day), at 9:45
+Trade        : buy the ATM option (spot close rounded to 50 NIFTY / 100 BANKNIFTY; stocks: nearest
+               listed strike), nearest expiry (weekly NIFTY, monthly BANKNIFTY and stocks; the
+               expiring contract on expiry day), at 9:45
                (open of the option's 09:45 1-minute candle). One trade per instrument per day.
 Exits        : premium SL Rs 20 and target Rs 30 from the entry price, on 1-minute option candles
                (SL first if both in the same minute; fill at the level or the open if beyond);
@@ -21,6 +23,7 @@ Exits        : premium SL Rs 20 and target Rs 30 from the entry price, on 1-minu
 Usage (from the repository root):
     python 12_mahesh_v1/strategy.py --download      # Angel One data (ANGEL_* env variables)
     python 12_mahesh_v1/strategy.py                 # run on the cached data
+    python 12_mahesh_v1/strategy.py --download --instruments RELIANCE,SBIN,TCS   # stocks
 """
 from __future__ import annotations
 
@@ -35,14 +38,20 @@ import pandas as pd
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # this strategy folder only
-from data import DATA_DIR, Angel, SPOT_TOKEN, contracts, load_cached, save_cached  # noqa: E402
+from data import DATA_DIR, Angel, contracts, load_cached, save_cached  # noqa: E402
 from indicators.ema import ema  # noqa: E402
 from indicators.vwap import vwap  # noqa: E402
 
-INSTRUMENTS = {  # strike step, weekly options?, max first-candle range
-    "NIFTY": dict(step=50, weekly=True, max_range=100.0),
-    "BANKNIFTY": dict(step=100, weekly=False, max_range=100.0),
+INSTRUMENTS = {  # strike step, weekly options?, max first-candle range; VWAP from futures
+    "NIFTY": dict(step=50, weekly=True, max_range=100.0, stock=False),
+    "BANKNIFTY": dict(step=100, weekly=False, max_range=100.0, stock=False),
 }
+STOCK = dict(step=None, weekly=False, max_range=100.0, stock=True)   # any NSE F&O stock: cash VWAP,
+                                                                     # monthly options, nearest listed strike
+
+
+def cfg_of(name: str) -> dict:
+    return INSTRUMENTS.setdefault(name, dict(STOCK))
 FIRST, SECOND = time(9, 15), time(9, 30)
 ENTRY = time(9, 45)
 SQUARE_OFF = time(15, 15)
@@ -82,8 +91,10 @@ def pick_expiry(day: date, live: list[date], weekly: bool) -> date | None:
 
 
 # ---------------------------------------------------------------- signal
-def check_day(name: str, day: date, spot: pd.DataFrame, fut: pd.DataFrame | None, a) -> dict:
-    cfg = INSTRUMENTS[name]
+def check_day(name: str, day: date, spot: pd.DataFrame, fut: pd.DataFrame | None, a, strikes=None) -> dict:
+    """`fut` = the candles whose close and VWAP are compared (index futures, or the stock's own
+    cash candles). `strikes` = listed strikes, for instruments without a fixed strike step."""
+    cfg = cfg_of(name)
     d = spot[spot.index.date == day]
     regular = set(spot.index[spot.index.time == FIRST].date)            # skip Muhurat-type special sessions
     prev_days = sorted(x for x in regular if x < day)
@@ -122,14 +133,17 @@ def check_day(name: str, day: date, spot: pd.DataFrame, fut: pd.DataFrame | None
             fails.append(f"body {100 * body:.0f}% {'bullish' if up else 'bearish'} < 60%"
                          if ((c2.Close > c2.Open) == up) else ("not a bullish candle" if up else "not a bearish candle"))
         if "fut_vwap" not in row:
-            fails.append("no futures data")
+            fails.append("no VWAP data")
         elif not ((row["fut_close"] > row["fut_vwap"]) if up else (row["fut_close"] < row["fut_vwap"])):
-            fails.append("futures below VWAP" if up else "futures above VWAP")
+            fails.append("price below VWAP" if up else "price above VWAP")
         res[side] = fails
     ok = [s for s, f in res.items() if not f]
     row["result"] = f"{ok[0]} at 09:45" if ok else " | ".join(f"{s}: {', '.join(f)}" for s, f in res.items())
     row["side"] = ok[0] if ok else ""
-    row["atm"] = int(math.floor(c2.Close / cfg["step"] + 0.5) * cfg["step"])
+    if cfg["step"]:
+        row["atm"] = int(math.floor(c2.Close / cfg["step"] + 0.5) * cfg["step"])
+    else:                                                     # nearest listed strike
+        row["atm"] = float(min(strikes, key=lambda k: (abs(k - c2.Close), k)))
     return row
 
 
@@ -162,19 +176,22 @@ def main():
     ap.add_argument("--out", default=str(HERE / "results"))
     a = ap.parse_args()
     names = [n.strip().upper() for n in a.instruments.split(",")]
-    if a.max_range is not None:
-        for n in names:
+    for n in names:
+        cfg_of(n)
+        if a.max_range is not None:
             INSTRUMENTS[n]["max_range"] = a.max_range
     today = pd.Timestamp.now(tz="Asia/Kolkata").date()
     days_from = today - timedelta(days=a.days)
 
     api = Angel() if a.download else None
     if a.download:
-        con = contracts()
+        allc = contracts(names)
         DATA_DIR.mkdir(exist_ok=True)
-        con.to_csv(DATA_DIR / "contracts.csv", index=False)
         for n in names:
-            s = api.candles("NSE", SPOT_TOKEN[n], 15, datetime.combine(today - timedelta(days=120), FIRST),
+            con = allc[allc.name == n]
+            con.to_csv(DATA_DIR / f"contracts_{n}.csv", index=False)
+            tok = con[con.kind == "SPOT"].token.iloc[0]
+            s = api.candles("NSE", tok, 15, datetime.combine(today - timedelta(days=120), FIRST),
                             datetime.combine(today, time(15, 30)))
             save_cached(f"spot_{n}_15m", s)
             futs = con[(con.name == n) & (con.kind == "FUT")]
@@ -183,15 +200,17 @@ def main():
                                  datetime.combine(today, time(15, 30)))
                 if len(df):
                     save_cached(f"fut_{f.symbol}_15m", df)
-    con = pd.read_csv(DATA_DIR / "contracts.csv", parse_dates=["expiry"])
-    con["expiry"] = con.expiry.dt.date
+    con = pd.concat([pd.read_csv(DATA_DIR / f"contracts_{n}.csv") for n in names])
+    con["expiry"] = pd.to_datetime(con.expiry).dt.date
 
     rows, trades = [], []
     qty_of = {n: int(con[(con.name == n) & (con.kind == "OPT")].lot.iloc[0]) for n in names}
     for n in names:
         spot = load_cached(f"spot_{n}_15m")
         spot["ema_fast"], spot["ema_slow"] = ema(spot, EMA_FAST), ema(spot, EMA_SLOW)
-        cfg = INSTRUMENTS[n]
+        cfg = cfg_of(n)
+        if cfg["stock"]:
+            spot["vwap"] = vwap(spot)                              # cash VWAP
         opt_live = sorted(set(con[(con.name == n) & (con.kind == "OPT")].expiry))
         fut_live = sorted(set(con[(con.name == n) & (con.kind == "FUT")].expiry))
         for day in sorted(set(spot.index.date)):
@@ -199,15 +218,20 @@ def main():
                 continue
             if spot[spot.index.date == day].index[-1].time() < SQUARE_OFF:
                 continue                                           # session not finished
-            oexp, fexp = pick_expiry(day, opt_live, cfg["weekly"]), pick_expiry(day, fut_live, False)
-            if oexp is None or fexp is None:
+            oexp = pick_expiry(day, opt_live, cfg["weekly"])
+            fexp = None if cfg["stock"] else pick_expiry(day, fut_live, False)
+            if oexp is None or (fexp is None and not cfg["stock"]):
                 rows.append(dict(instrument=n, day=day, result="skipped: contract expired (Angel One has no data)"))
                 continue
-            fsym = con[(con.name == n) & (con.kind == "FUT") & (con.expiry == fexp)].symbol.iloc[0]
-            fut = load_cached(f"fut_{fsym}_15m")
-            if fut is not None:
-                fut["vwap"] = vwap(fut)
-            row = check_day(n, day, spot, fut, a)
+            if cfg["stock"]:
+                fsym, fut = "cash", spot
+            else:
+                fsym = con[(con.name == n) & (con.kind == "FUT") & (con.expiry == fexp)].symbol.iloc[0]
+                fut = load_cached(f"fut_{fsym}_15m")
+                if fut is not None:
+                    fut["vwap"] = vwap(fut)
+            strikes = sorted(set(con[(con.name == n) & (con.kind == "OPT") & (con.expiry == oexp)].strike))
+            row = check_day(n, day, spot, fut, a, strikes)
             row.update(option_expiry=oexp, futures=fsym)
             rows.append(row)
             if not row.get("side"):
@@ -242,8 +266,8 @@ def main():
     lines = [f"MAHESH v1 | Angel One | days tested: " + ", ".join(
         f"{n} {', '.join(sorted(g.day.astype(str)))}" for n, g in tested.groupby("instrument")),
         f"SL Rs {a.sl:g}, target Rs {a.target:g}, lots {a.lots}, first-candle range limit "
-        + ", ".join(f"{n} {INSTRUMENTS[n]['max_range']:g}" for n in names), ""]
-    lines += [f"{r.instrument:<9} {r.day}  {r.result}" for r in tested.itertuples()]
+        f"{INSTRUMENTS[names[0]]['max_range']:g}", ""]
+    lines += [f"{r.instrument:<10} {r.day}  {r.result}" for r in tested.itertuples()]
     if not tl.empty:
         w = tl[tl.pnl_rs > 0]
         lines += ["", tl[["instrument", "day", "side", "option", "entry_time", "entry", "exit_time", "exit", "reason",

@@ -6,7 +6,7 @@ regular session), EMA 14 / 21 (ewm), futures VWAP (hlc3 x volume per day) and th
 body and breakout conditions; compares every tested day's values and decision. Every trade's
 exit is re-simulated on its 1-minute option candles (SL 20 first, target 30, 15:15).
 
-Usage: python 12_mahesh_v1/verify.py
+Usage: python 12_mahesh_v1/verify.py [results folder, default results/]
 """
 from __future__ import annotations
 
@@ -25,7 +25,9 @@ def load(name):
 
 
 def main():
-    ck = pd.read_csv(HERE / "results" / "checks.csv")
+    import sys
+    res = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "results"
+    ck = pd.read_csv(res / "checks.csv")
     ck = ck[~ck.result.str.startswith("skipped")]
     errs = []
     for _, r in ck.iterrows():
@@ -36,7 +38,7 @@ def main():
         regular = sorted(set(s.index[s.index.strftime("%H:%M") == "09:15"].date))
         prev = s[s.index.date == max(x for x in regular if x < d)]
         c1, c2, t1, t2 = day.iloc[0], day.iloc[1], day.index[0], day.index[1]
-        f = load(f"fut_{r.futures}_15m")
+        f = s if r.futures == "cash" else load(f"fut_{r.futures}_15m")       # stocks: cash VWAP
         g = f.index.date
         vw = (((f.High + f.Low + f.Close) / 3) * f.Volume).groupby(g).cumsum() / f.Volume.groupby(g).cumsum()
         ft = f.index[(f.index.date == d) & (f.index.strftime("%H:%M") == "09:30")][0]
@@ -54,7 +56,7 @@ def main():
         got = r.side if isinstance(r.get("side"), str) else ""
         if want != got:
             errs.append(f"{n} {d} decision {got!r} vs recomputed {want!r}")
-    tl = pd.read_csv(HERE / "results" / "trades.csv") if (HERE / "results" / "trades.csv").stat().st_size > 1 else pd.DataFrame()
+    tl = pd.read_csv(res / "trades.csv") if (res / "trades.csv").stat().st_size > 1 else pd.DataFrame()
     for _, t in tl.iterrows():
         o = load(f"opt_{t.option}_{pd.Timestamp(t.day):%Y%m%d}_1m")
         o = o[(o.index.strftime("%H:%M") >= "09:45") & (o.index.strftime("%H:%M") < "15:15")]

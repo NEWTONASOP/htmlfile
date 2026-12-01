@@ -1,7 +1,8 @@
 """Market data for this strategy, from Angel One SmartAPI (historical candles).
 
-  * spot index 15m (NSE: NIFTY 99926000, BANKNIFTY 99926009): range, PDH/PDL, EMAs, body
-  * index futures 15m (current month): VWAP
+  * spot 15m: index (NIFTY 99926000, BANKNIFTY 99926009) or stock cash (-EQ): range, PDH/PDL,
+    EMAs, body; for stocks also the VWAP (cash price and volume)
+  * index futures 15m (current month): VWAP for indices
   * ATM option 1m on signal days: entry and exits (SL / target / square-off)
 
 Credentials come from environment variables only, never from files:
@@ -90,24 +91,32 @@ class Angel:
         return df.set_index("Datetime")
 
 
-def contracts() -> pd.DataFrame:
-    """NIFTY / BANKNIFTY futures and options from the scrip master: symbol, token, name, kind,
-    expiry, strike, type, lot."""
+def contracts(names: list[str]) -> pd.DataFrame:
+    """From the scrip master, for each name: the NSE cash/index token (kind SPOT), and the
+    futures (FUT, indices) and options (OPT) contracts: symbol, token, name, kind, expiry,
+    strike, type, lot. Indices: NIFTY, BANKNIFTY; any other name is an NSE stock (-EQ)."""
     with urllib.request.urlopen(SCRIP_MASTER, timeout=120) as r:
         rows = json.loads(r.read().decode())
-    out = []
+    want = set(names)
+    out = [dict(symbol=n, token=t, name=n, kind="SPOT", expiry=None, strike=0, type="IDX", lot=1)
+           for n, t in SPOT_TOKEN.items() if n in want]
     for r in rows:
-        if r.get("exch_seg") != "NFO" or r.get("name") not in SPOT_TOKEN:
+        n = r.get("name")
+        if r.get("exch_seg") == "NSE" and r.get("symbol") == f"{n}-EQ" and n in want:
+            out.append(dict(symbol=r["symbol"], token=r["token"], name=n, kind="SPOT", expiry=None, strike=0,
+                            type="EQ", lot=1))
             continue
-        kind = {"FUTIDX": "FUT", "OPTIDX": "OPT"}.get(r.get("instrumenttype"))
+        if r.get("exch_seg") != "NFO" or n not in want:
+            continue
+        kind = {"FUTIDX": "FUT", "OPTIDX": "OPT", "OPTSTK": "OPT"}.get(r.get("instrumenttype"))
         if kind is None:
             continue
-        m = re.fullmatch(r"[A-Z]+(\d{2})([A-Z]{3})(\d{2})(?:(\d+)(CE|PE)|FUT)", r["symbol"])
+        m = re.fullmatch(re.escape(n) + r"(\d{2})([A-Z]{3})(\d{2})(?:[\d.]+(CE|PE)|FUT)", r["symbol"])
         if not m:
             continue
-        dd, mon, yy, k, typ = m.groups()
-        out.append(dict(symbol=r["symbol"], token=r["token"], name=r["name"], kind=kind,
-                        expiry=date(2000 + int(yy), _MONTHS[mon], int(dd)), strike=int(k) if k else 0,
+        dd, mon, yy, typ = m.groups()
+        out.append(dict(symbol=r["symbol"], token=r["token"], name=n, kind=kind,
+                        expiry=date(2000 + int(yy), _MONTHS[mon], int(dd)), strike=float(r["strike"]) / 100,
                         type=typ or "FUT", lot=int(r["lotsize"])))
     return pd.DataFrame(out)
 

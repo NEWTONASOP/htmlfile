@@ -162,3 +162,4 @@ client reads their chart, then answer questions about the trades.
   bullish body ≥ 60% + **futures** close > futures VWAP (PE mirror); buy ATM at 9:45 (nearest expiry,
   expiring one on expiry day); SL ₹20 / target ₹30 on premium, 1m candles, square-off 15:15; one
   trade/instrument/day; 1% daily loss = dashboard only. Angel One data (live contracts only).
+  Stocks via `--instruments` (same rules: cash VWAP, nearest listed strike, monthly options).
